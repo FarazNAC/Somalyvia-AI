@@ -10,6 +10,9 @@ A local AI desktop companion powered by embedded `.gguf` language models, featur
 * **Storage:** ~6 GB free disk space (for installer files and installed application)
 * **RAM:** 8 GB minimum (16 GB+ recommended depending on model size)
 * **Permissions:** Administrator privileges required once during installation
+* |Minimum                      | Recommended                     | 
+* |CPU = i5-6600k | GPU = RX 480| CPU = i7-7700   | GPU = RTX 2060|
+* |RAM 8gb        | VRAM = 5gb  | RAM = 16gb      | VRAM = 8gb    |   
 
 ---
 
