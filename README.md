@@ -26,6 +26,7 @@ A local AI desktop companion powered by embedded `.gguf` language models, featur
      * `Somalyvia.exe`
      * `Somalyvia-1.bin`
      * `Somalyvia-2.bin`
+     * `Somalyvia-3.bin`
 2. **Run the Installer:**
    * Double-click `Somalyvia.exe`.
    * If Windows SmartScreen displays an *"Unknown Publisher"* prompt, click **More info** → **Run anyway**.
