@@ -3,7 +3,7 @@
 A local AI desktop companion powered by embedded `.gguf` language models, featuring an interactive cursor follower, voice input, multimodal attachments, and customizable 2D/3D character models.
 
 <img width="377" height="666" alt="A1" src="https://github.com/user-attachments/assets/653aead2-3377-4110-8b58-f39174693c20" /><img width="196" height="581" alt="F1" src="https://github.com/user-attachments/assets/ee467b03-446b-47f7-95e3-bd72773b1c2d" /><img width="292" height="311" alt="E1" src="https://github.com/user-attachments/assets/3eb19a09-0310-4d57-bc91-d5c79bfa1f5d" />
-<img width="490" height="578" alt="UI2b" src="https://github.com/user-attachments/assets/2847e454-4ca2-4a58-b728-010f381ea2b1" /><img width="508" height="422" alt="UI2" src="https://github.com/user-attachments/assets/2c03b99b-4901-4e71-8b94-84efd9bcaa98" />
+<img width="508" height="422" alt="UI2" src="https://github.com/user-attachments/assets/2c03b99b-4901-4e71-8b94-84efd9bcaa98" />
 
 ---
 
@@ -39,13 +39,14 @@ A local AI desktop companion powered by embedded `.gguf` language models, featur
 
 ## Usage
 <img width="535" height="644" alt="UI1" src="https://github.com/user-attachments/assets/f70f2604-11ca-41d3-9864-a880bb8309d1" />
+
 ### Getting Started
 * **Launch:** Open **Somalyvia** from your **Desktop shortcut** or **Start Menu > Somalyvia** (no administrator privileges required after installation).
 * **First Startup:** Allow a few moments on initial launch while the local `.gguf` model loads into memory.
 
 ---
 
-### Cursor Follower Controls
+### <img width="128" height="128" alt="I256" src="https://github.com/user-attachments/assets/fd5ca7c9-ba8d-46ef-86bd-050a492ce17a" /> Controls Cursor Follower 
 * **`Ctrl + Shift + C`:** Toggle cursor movement lock (freeze/unfreeze the follower).
 * **Left-Click:** Start recording from your microphone; once finished, audio is automatically transcribed and sent to your desktop companion.
 * **Middle-Click:** Cycle through following modes:
@@ -70,7 +71,9 @@ A local AI desktop companion powered by embedded `.gguf` language models, featur
 * **Volume / Text Slider:** Adjust playback volume using the slider; **right-click** the slider to toggle between the **Volume Slider** and **Text Speed/Size Slider**.
 
 ---
+<img width="490" height="578" alt="UI2b" src="https://github.com/user-attachments/assets/2847e454-4ca2-4a58-b728-010f381ea2b1" />
 
+---
 ### Settings & Companion Models (2D & 3D)
 Click the **Settings** button to customize:
 * **Scale:** Resize your desktop companion.
@@ -78,7 +81,7 @@ Click the **Settings** button to customize:
 * **Model Type:** Switch between available AI models.
 * **Render Mode:** Switch between **2D** and **3D** character models.
 ------------------------------------------------------------------------
-## Settings Window Detailed (`Settings`)
+## Settings Window Detailed (`Settings`) 
 Open the Settings panel by clicking the **⚙️** button in the expanded Chat window.
 * **Move Settings Window:** Left-click and drag the **red top title bar**.
 * **Close Settings Window:** Click **`X`** in the top-right corner.
