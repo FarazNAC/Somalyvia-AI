@@ -1,4 +1,3 @@
-
 # <img width="128" height="128" alt="8c" src="https://github.com/user-attachments/assets/0531431d-e84e-4a4f-930f-9c0c5fb57b44" /> Somalyvia
 
 A local AI desktop companion powered by embedded `.gguf` language models, featuring an interactive cursor follower, voice input, multimodal attachments, and customizable 2D/3D character models.
@@ -41,7 +40,7 @@ A local AI desktop companion powered by embedded `.gguf` language models, featur
 ---
 
 ## Usage
-
+<img width="535" height="644" alt="UI1" src="https://github.com/user-attachments/assets/f70f2604-11ca-41d3-9864-a880bb8309d1" />
 ### Getting Started
 * **Launch:** Open **Somalyvia** from your **Desktop shortcut** or **Start Menu > Somalyvia** (no administrator privileges required after installation).
 * **First Startup:** Allow a few moments on initial launch while the local `.gguf` model loads into memory.
