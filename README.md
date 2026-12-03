@@ -1,6 +1,13 @@
-# Somalyvia
+
+# <img width="128" height="128" alt="8c" src="https://github.com/user-attachments/assets/0531431d-e84e-4a4f-930f-9c0c5fb57b44" /> Somalyvia
 
 A local AI desktop companion powered by embedded `.gguf` language models, featuring an interactive cursor follower, voice input, multimodal attachments, and customizable 2D/3D character models.
+
+<img width="377" height="666" alt="A1" src="https://github.com/user-attachments/assets/653aead2-3377-4110-8b58-f39174693c20" />
+<img width="196" height="581" alt="F1" src="https://github.com/user-attachments/assets/ee467b03-446b-47f7-95e3-bd72773b1c2d" />
+<img width="292" height="311" alt="E1" src="https://github.com/user-attachments/assets/3eb19a09-0310-4d57-bc91-d5c79bfa1f5d" />
+<img width="490" height="578" alt="UI2b" src="https://github.com/user-attachments/assets/2847e454-4ca2-4a58-b728-010f381ea2b1" />
+<img width="508" height="422" alt="UI2" src="https://github.com/user-attachments/assets/2c03b99b-4901-4e71-8b94-84efd9bcaa98" />
 
 ---
 
