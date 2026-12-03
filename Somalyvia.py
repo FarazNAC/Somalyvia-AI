@@ -152,9 +152,15 @@ import vosk
 T0 = time.perf_counter()
 
 #### CONFIGURATION & CONSTANTS ####
-LLM_MODEL_PATH = "./Data/LLM/gemma-4-E2B-it-UD-Q3_K_XL.gguf"
-LLM_MMPROJ_PATH = "./Data/LLM/gemma-4-E2B-it-mmproj-q8_0.gguf"
-LLM_N_CTX, LLM_BATCH, MAX_HISTORY_MESSAGES, MAX_HISTORY_IMAGES = 60000, 1024, 150, 4
+_DEFAULT_LLM_MODEL_PATH = "./Data/LLM/gemma-4-E2B-it-UD-Q3_K_XL.gguf"
+_DEFAULT_LLM_MMPROJ_PATH = "./Data/LLM/gemma-4-E2B-it-mmproj-q8_0.gguf"
+_DEFAULT_LLM_N_CTX = 60000
+_DEFAULT_LLM_SWA_FULL = False
+LLM_MODEL_PATH = _DEFAULT_LLM_MODEL_PATH
+LLM_MMPROJ_PATH = _DEFAULT_LLM_MMPROJ_PATH
+LLM_N_CTX = _DEFAULT_LLM_N_CTX
+LLM_SWA_FULL = _DEFAULT_LLM_SWA_FULL
+LLM_BATCH, MAX_HISTORY_MESSAGES, MAX_HISTORY_IMAGES = 1024, 150, 4
 LIVE_CAPTURE_FPS, LIVE_RAW_BUFFER_MAX, LIVE_AUDIO_MAX_SAMPLES = 18, 72, 16000 * 12
 LIVE_GRID_COLS, LIVE_GRID_ROWS, LIVE_GRID_CELL_MAX = 4, 4, 224
 LIVE_HUD_MAX_SIDE, LIVE_TICK_MIN_SEC, LIVE_SPEAK_COOLDOWN_SEC, LIVE_MOTION_WINDOW_SEC, LIVE_IDLE_HEARTBEAT_SEC, LIVE_MAX_CONTEXT_TURNS = 768, 2.5, 6.5, 2.8, 20.0, 3
@@ -218,7 +224,7 @@ def build_system_prompt(model_idx=1, voice_sid=TTS_SPEAKER_ID, events=None, is_3
 		"You have normal human desires (food, water, socialization, etc.);"
 		"You are also a candid, witty, unfiltered desktop companion who engages directly with dark humor, sarcasm, and casual banter without lecturing or moralizing;"
 		"Keep all responses brief and concise unless asked for detail; "
-		"Your context window maximum is ~60,000 tokens, and your single-response output limit is 1,048 tokens (~750 words, so keep replies within that or continue in a follow-up/[ATI] turn if more is needed); "
+		f"Your context window maximum is ~{LLM_N_CTX:,} tokens, and your single-response output limit is 1,024 tokens (~750 words, so keep replies within that or continue in a follow-up/[ATI] turn if more is needed); "
 		"If you output [ATI] at the very end of a response (only works at the end), after ~12 seconds you will receive an automated '[ATI]' input "
 		f"allowing up to {ATI_MAX_CHAIN} follow-ups before waiting for the user; only add [ATI] when you genuinely have more to follow up on, and never pretend an action or output already happened during the pause.; "
 		"When Live Screen Feed is active, [LIVE SCREEN FEED] turns attach a compact sampled contact-sheet strip of recent normal-speed motion plus a crisp current frame—react briefly in real time to actual events, not the frame sampling.;"
@@ -1736,7 +1742,7 @@ def _probe_cuda_gpus():
 	gpus, no_win = [], getattr(subprocess, "CREATE_NO_WINDOW", 0)
 	try:
 		out = subprocess.check_output(
-			["nvidia-smi", "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits"],
+			["nvidia-smi", "--query-gpu=index,name,memory.total,memory.free", "--format=csv,noheader,nounits"],
 			stderr=subprocess.DEVNULL, creationflags=no_win, timeout=2.5, text=True
 		)
 		for line in out.splitlines():
@@ -1744,7 +1750,9 @@ def _probe_cuda_gpus():
 			if len(parts) >= 2 and parts[0].isdigit():
 				try: mb = int(float(parts[2])) if len(parts) > 2 else 0
 				except Exception: mb = 0
-				gpus.append({"index": int(parts[0]), "name": parts[1], "vram_mb": mb, "backend": "CUDA"})
+				try: fmb = int(float(parts[3])) if len(parts) > 3 else 0
+				except Exception: fmb = 0
+				gpus.append({"index": int(parts[0]), "name": parts[1], "vram_mb": mb, "free_mb": fmb, "backend": "CUDA", "igpu": False})
 		if gpus: return gpus
 	except Exception: pass
 	try:
@@ -1767,30 +1775,13 @@ def _probe_cuda_gpus():
 						if mem_fn is not None:
 							tb = ctypes.c_uint64(0)
 							if mem_fn(ctypes.byref(tb), dev.value) == 0: mb = int(tb.value // (1024 * 1024))
-						gpus.append({"index": i, "name": name, "vram_mb": mb, "backend": "CUDA"})
+						gpus.append({"index": i, "name": name, "vram_mb": mb, "free_mb": 0, "backend": "CUDA", "igpu": False})
 	except Exception: pass
 	return gpus
 
-def _probe_vulkan_or_wmi_gpus():
+def _probe_win_vram_map():
 	no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-	gpus = []
-	try:
-		out = subprocess.check_output(["vulkaninfo", "--summary"], stderr=subprocess.DEVNULL, creationflags=no_win, timeout=2.5, text=True)
-		cur = None
-		for line in out.splitlines():
-			s = line.strip()
-			if s.startswith("GPU") and s.endswith(":"):
-				idx_s = s[3:-1].strip()
-				if idx_s.isdigit(): cur = {"index": int(idx_s), "name": f"GPU {idx_s}", "vram_mb": 0, "backend": "Vulkan", "cpu": False}; gpus.append(cur)
-			elif cur is not None:
-				if s.startswith("deviceName"): cur["name"] = s.split("=", 1)[-1].strip()
-				elif s.startswith("deviceType") and "CPU" in s.upper(): cur["cpu"] = True
-		gpus = [g for g in gpus if not g.get("cpu")]
-		if gpus:
-			for i, g in enumerate(gpus): g["index"] = i
-			return gpus
-	except Exception: pass
-	reg_vram = {}
+	reg_vram, wmi_list = {}, []
 	try:
 		import winreg
 		base_key = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
@@ -1817,7 +1808,6 @@ def _probe_vulkan_or_wmi_gpus():
 			raw = json.loads(out)
 			items = [raw] if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
 			skip_kw = ("microsoft basic", "virtual", "parsec", "remote", "rdp", "citrix", "meta", "vnc")
-			idx = 0
 			for it in items:
 				name = str((it or {}).get("Name", "")).strip()
 				if not name or any(k in name.lower() for k in skip_kw): continue
@@ -1825,8 +1815,53 @@ def _probe_vulkan_or_wmi_gpus():
 				if mb <= 0:
 					try: mb = int(int((it or {}).get("AdapterRAM") or 0) // (1024 * 1024))
 					except Exception: mb = 0
-				gpus.append({"index": idx, "name": name, "vram_mb": mb, "backend": "GPU"}); idx += 1
+				wmi_list.append((name, mb))
 	except Exception: pass
+	return reg_vram, wmi_list
+
+def _match_vram_mb(name, reg_vram, wmi_list):
+	low = str(name or "").strip().lower()
+	if not low: return 0
+	if low in reg_vram: return reg_vram[low]
+	for rn, rm in reg_vram.items():
+		if rn in low or low in rn: return rm
+	for wn, wm in wmi_list:
+		wl = wn.lower()
+		if wl in low or low in wl: return wm
+	return 0
+
+def _looks_like_igpu(name):
+	low = str(name or "").lower()
+	return any(k in low for k in ("uhd graphics", "iris", "radeon(tm) graphics", "integrated", "vega "))
+
+def _probe_vulkan_or_wmi_gpus():
+	no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+	reg_vram, wmi_list = _probe_win_vram_map()
+	gpus = []
+	try:
+		out = subprocess.check_output(["vulkaninfo", "--summary"], stderr=subprocess.DEVNULL, creationflags=no_win, timeout=2.5, text=True)
+		cur = None
+		for line in out.splitlines():
+			s = line.strip()
+			if s.startswith("GPU") and s.endswith(":"):
+				idx_s = s[3:-1].strip()
+				if idx_s.isdigit(): cur = {"index": int(idx_s), "name": f"GPU {idx_s}", "vram_mb": 0, "free_mb": 0, "backend": "Vulkan", "cpu": False, "igpu": False}; gpus.append(cur)
+			elif cur is not None:
+				if s.startswith("deviceName"): cur["name"] = s.split("=", 1)[-1].strip()
+				elif s.startswith("deviceType"):
+					up = s.upper()
+					if "CPU" in up or "VIRTUAL" in up: cur["cpu"] = True
+					elif "INTEGRATED" in up: cur["igpu"] = True
+		gpus = [g for g in gpus if not g.get("cpu")]
+		if gpus:
+			for i, g in enumerate(gpus):
+				g["index"] = i
+				if g["vram_mb"] <= 0: g["vram_mb"] = _match_vram_mb(g["name"], reg_vram, wmi_list)
+				if not g["igpu"]: g["igpu"] = _looks_like_igpu(g["name"])
+			return gpus
+	except Exception: pass
+	for idx, (name, mb) in enumerate(wmi_list):
+		gpus.append({"index": idx, "name": name, "vram_mb": mb, "free_mb": 0, "backend": "GPU", "igpu": _looks_like_igpu(name)})
 	return gpus
 
 def _detect_llm_gpus():
@@ -1838,20 +1873,196 @@ def _detect_llm_gpus():
 		other = _probe_vulkan_or_wmi_gpus()
 		if other:
 			if cuda_gpus:
-				cmap = {g["name"].lower(): g["vram_mb"] for g in cuda_gpus}
 				for g in other:
-					if g["vram_mb"] <= 0:
-						for cn, cm in cmap.items():
-							if cn in g["name"].lower() or g["name"].lower() in cn: g["vram_mb"] = cm; break
+					gl = g["name"].lower()
+					for cg in cuda_gpus:
+						cn = cg["name"].lower()
+						if cn in gl or gl in cn:
+							if g["vram_mb"] <= 0: g["vram_mb"] = cg.get("vram_mb", 0)
+							if g.get("free_mb", 0) <= 0: g["free_mb"] = cg.get("free_mb", 0)
+							break
 			return other
 	return cuda_gpus
 
 def _best_gpu_index(gpus):
-	best_idx, best_vram = 0, -1
+	best_idx, best_score = 0, (-1, -1)
 	for i, g in enumerate(gpus):
-		v = int(g.get("vram_mb") or 0)
-		if v > best_vram: best_idx, best_vram = i, v
+		score = (0 if g.get("igpu") else 1, int(g.get("vram_mb") or 0))
+		if score > best_score: best_idx, best_score = i, score
 	return best_idx
+
+def _default_gpu_order(gpus):
+	return [int(g["index"]) for g in sorted(gpus, key=lambda g: (1 if g.get("igpu") else 0, -int(g.get("vram_mb") or 0), int(g["index"])))]
+
+def _estimate_llm_vram_mb(model_path, mmproj_path, n_ctx, swa_full, mmproj_on_gpu):
+	try: model_mb = float(os.path.getsize(model_path)) / (1024.0 * 1024.0) if (model_path and os.path.isfile(model_path)) else 2500.0
+	except Exception: model_mb = 2500.0
+	try: mm_mb = float(os.path.getsize(mmproj_path)) / (1024.0 * 1024.0) if (mmproj_on_gpu and mmproj_path and os.path.isfile(mmproj_path)) else 0.0
+	except Exception: mm_mb = 0.0
+	kv_mb = (float(n_ctx) / 1000.0) * (32.0 if swa_full else 10.0) + (0.0 if swa_full else 160.0)
+	return model_mb + kv_mb + 450.0, mm_mb
+
+def _usable_gpu_mb(g, mm_mb=0.0, is_mmproj_dev=False):
+	free_mb, tot_mb = float(g.get("free_mb") or 0), float(g.get("vram_mb") or 0)
+	base = free_mb if free_mb > 0 else (tot_mb * 0.88 if tot_mb > 0 else (1024.0 if g.get("igpu") else 4096.0))
+	headroom = max(350.0, base * 0.08)
+	return max(0.0, base - headroom - ((mm_mb + 250.0) if is_mmproj_dev else 0.0))
+
+def _compute_fill_split(gpus, order, model_path, mmproj_path, n_ctx, swa_full, mmproj_choice):
+	by_idx = {int(g["index"]): g for g in gpus}
+	mm_on_gpu = (mmproj_choice != "cpu")
+	needed_mb, mm_mb = _estimate_llm_vram_mb(model_path, mmproj_path, n_ctx, swa_full, mm_on_gpu)
+	mm_gid = int(mmproj_choice) if isinstance(mmproj_choice, int) else 0
+	alloc = {int(g["index"]): 0.0 for g in gpus}
+	rem = needed_mb
+	for gid in order:
+		g = by_idx.get(gid)
+		if g is None or rem <= 0.0: continue
+		cap = _usable_gpu_mb(g, mm_mb, mm_on_gpu and gid == mm_gid)
+		take = min(rem, cap)
+		if take > 0.0: alloc[gid] += take; rem -= take
+	if rem > 0.0:
+		cands = [gid for gid in order if gid in by_idx and not by_idx[gid].get("igpu")] or [gid for gid in order if gid in by_idx]
+		ws = [max(512.0, float(by_idx[gid].get("vram_mb") or 1024.0)) for gid in cands]
+		w_sum = sum(ws) or 1.0
+		for gid, w in zip(cands, ws): alloc[gid] += rem * (w / w_sum)
+	active = [gid for gid in order if alloc.get(gid, 0.0) > 1.0]
+	main_gid = int(order[0]) if order else 0
+	if len(active) <= 1:
+		only_gid = active[0] if active else main_gid
+		return "single", only_gid, None
+	tot = sum(alloc.values()) or 1.0
+	ratios = [round(alloc[int(g["index"])] / tot, 4) for g in gpus]
+	return "layer", main_gid, ratios
+
+class _LauncherModelPathsDialog(QtWidgets.QDialog):
+	def __init__(self, parent, model_path, mmproj_path, n_ctx=_DEFAULT_LLM_N_CTX, swa_full=_DEFAULT_LLM_SWA_FULL):
+		super().__init__(parent)
+		self.model_path = str(model_path or _DEFAULT_LLM_MODEL_PATH)
+		self.mmproj_path = str(mmproj_path or _DEFAULT_LLM_MMPROJ_PATH)
+		self.n_ctx = max(4000, min(128000, int(n_ctx or _DEFAULT_LLM_N_CTX)))
+		self.swa_full = bool(swa_full)
+		self._drag_offset = None
+		self.setWindowTitle("Model, MMPROJ & Context Settings")
+		self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Dialog)
+		self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+		W, H = 500, 374
+		self.setFixedSize(W, H)
+		card = QtWidgets.QFrame(self); card.setGeometry(0, 0, W, H)
+		card.setStyleSheet('QFrame { background-color: rgba(13, 14, 19, 250); border: 1px solid rgba(255, 115, 35, 185); border-radius: 12px; }')
+		hdr = QtWidgets.QLabel(card); hdr.setGeometry(1, 1, W - 2, 34)
+		hdr.setStyleSheet('background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(56, 20, 14, 240), stop:1 rgba(24, 20, 28, 240)); border-top-left-radius: 12px; border-top-right-radius: 12px; border-bottom: 1px solid rgba(255, 115, 35, 115);')
+		tl = QtWidgets.QLabel("MODEL SETTINGS // PATHS & CONTEXT", hdr); tl.setGeometry(12, 0, W - 48, 34)
+		tl.setStyleSheet('background: transparent; border: none; color: rgb(255, 185, 85); font: 700 8.5pt "Consolas";')
+		xb = QtWidgets.QPushButton("✕", hdr); xb.setGeometry(W - 34, 4, 26, 26); xb.setCursor(Qt.CursorShape.PointingHandCursor); xb.clicked.connect(self.reject)
+		xb.setStyleSheet('QPushButton { background-color: rgba(165, 35, 25, 180); color: rgb(255, 210, 190); border: 1px solid rgba(255, 100, 70, 130); border-radius: 5px; font: 700 9pt "Segoe UI"; }\nQPushButton:hover { background-color: rgb(225, 48, 36); color: white; }')
+		ggufs = []
+		if os.path.isdir("./Data/LLM"):
+			for rt, _, fns in os.walk("./Data/LLM"):
+				for fn in sorted(fns):
+					if fn.lower().endswith(".gguf"):
+						rel = os.path.relpath(os.path.join(rt, fn), ".").replace("\\", "/")
+						if not rel.startswith("./"): rel = "./" + rel
+						ggufs.append(rel)
+		llm_cands = sorted(ggufs, key=lambda p: ("mmproj" in os.path.basename(p).lower(), p.lower()))
+		mm_cands = sorted(ggufs, key=lambda p: ("mmproj" not in os.path.basename(p).lower(), p.lower()))
+		cmb_css = ('QComboBox { background-color: rgba(20, 23, 31, 235); color: rgb(235, 238, 245); border: 1px solid rgba(255, 115, 35, 105); border-radius: 7px; padding: 4px 8px; font: 600 8.5pt "Consolas"; }\n'
+				   'QComboBox:focus { border-color: rgb(255, 168, 45); }\n'
+				   'QComboBox::drop-down { width: 22px; border: none; }\n'
+				   'QComboBox QAbstractItemView { background-color: rgb(18, 20, 28); color: rgb(235, 238, 245); selection-background-color: rgba(165, 65, 22, 230); border: 1px solid rgba(255, 115, 35, 140); }')
+		br_css = ('QPushButton { background-color: rgba(34, 38, 50, 235); color: rgb(255, 195, 115); border: 1px solid rgba(255, 115, 35, 120); border-radius: 7px; font: 700 8pt "Segoe UI"; }\n'
+				  'QPushButton:hover { background-color: rgba(70, 36, 22, 240); border-color: rgb(255, 168, 45); color: white; }')
+		def _fill_cmb(cmb, items, cur):
+			seen = set()
+			for p in ([cur] + items):
+				if p and p not in seen: seen.add(p); cmb.addItem(p)
+			cmb.setCurrentText(cur)
+		lbl1 = QtWidgets.QLabel("LLM MODEL PATH (LLM_MODEL_PATH)", card); lbl1.setGeometry(16, 46, W - 32, 18)
+		lbl1.setStyleSheet('background: transparent; border: none; color: rgb(255, 150, 55); font: 700 8pt "Consolas";')
+		self.llm_cmb = QtWidgets.QComboBox(card); self.llm_cmb.setEditable(True); self.llm_cmb.setGeometry(16, 66, W - 114, 30); self.llm_cmb.setStyleSheet(cmb_css)
+		_fill_cmb(self.llm_cmb, llm_cands, self.model_path)
+		b1 = QtWidgets.QPushButton("BROWSE...", card); b1.setGeometry(W - 92, 66, 76, 30); b1.setCursor(Qt.CursorShape.PointingHandCursor); b1.setStyleSheet(br_css)
+		self.llm_st = QtWidgets.QLabel("", card); self.llm_st.setGeometry(16, 98, W - 32, 16)
+		lbl2 = QtWidgets.QLabel("MMPROJ PATH (LLM_MMPROJ_PATH)", card); lbl2.setGeometry(16, 124, W - 32, 18)
+		lbl2.setStyleSheet('background: transparent; border: none; color: rgb(255, 150, 55); font: 700 8pt "Consolas";')
+		self.mm_cmb = QtWidgets.QComboBox(card); self.mm_cmb.setEditable(True); self.mm_cmb.setGeometry(16, 144, W - 114, 30); self.mm_cmb.setStyleSheet(cmb_css)
+		_fill_cmb(self.mm_cmb, mm_cands, self.mmproj_path)
+		b2 = QtWidgets.QPushButton("BROWSE...", card); b2.setGeometry(W - 92, 144, 76, 30); b2.setCursor(Qt.CursorShape.PointingHandCursor); b2.setStyleSheet(br_css)
+		self.mm_st = QtWidgets.QLabel("", card); self.mm_st.setGeometry(16, 176, W - 32, 16)
+		def _upd_status():
+			for cmb, st in ((self.llm_cmb, self.llm_st), (self.mm_cmb, self.mm_st)):
+				p = cmb.currentText().strip()
+				ok = bool(p) and os.path.isfile(p)
+				st.setText("✓ File found" if ok else "✗ File not found at path")
+				st.setStyleSheet(f'background: transparent; border: none; font: 600 7.5pt "Segoe UI"; color: {"rgb(110, 235, 160)" if ok else "rgb(255, 115, 95)"};')
+		self._upd_status = _upd_status
+		self.llm_cmb.currentTextChanged.connect(lambda *_: _upd_status())
+		self.mm_cmb.currentTextChanged.connect(lambda *_: _upd_status())
+		_upd_status()
+		ctx_lbl = QtWidgets.QLabel("CONTEXT LENGTH (LLM_N_CTX)", card); ctx_lbl.setGeometry(16, 204, 260, 18)
+		ctx_lbl.setStyleSheet('background: transparent; border: none; color: rgb(255, 150, 55); font: 700 8pt "Consolas";')
+		self.ctx_val_lbl = QtWidgets.QLabel("", card); self.ctx_val_lbl.setGeometry(280, 204, W - 296, 18)
+		self.ctx_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+		self.ctx_val_lbl.setStyleSheet('background: transparent; border: none; color: rgb(255, 222, 150); font: 700 8.5pt "Consolas";')
+		self.ctx_slider = QtWidgets.QSlider(Qt.Orientation.Horizontal, card); self.ctx_slider.setGeometry(16, 226, W - 32, 22)
+		self.ctx_slider.setRange(4, 128); self.ctx_slider.setSingleStep(2); self.ctx_slider.setPageStep(8)
+		self.ctx_slider.setValue(max(4, min(128, int(round(self.n_ctx / 1000.0)))))
+		self.ctx_slider.setStyleSheet(
+			'QSlider::groove:horizontal { background: rgba(32, 36, 48, 235); height: 6px; border-radius: 3px; border: 1px solid rgba(255, 115, 35, 95); }'
+			'QSlider::sub-page:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgb(215, 75, 22), stop:1 rgb(255, 158, 45)); border-radius: 3px; }'
+			'QSlider::handle:horizontal { background: rgb(255, 210, 120); border: 2px solid rgb(235, 95, 28); width: 14px; height: 14px; margin: -5px 0; border-radius: 8px; }'
+			'QSlider::handle:horizontal:hover { background: white; border-color: rgb(255, 168, 45); }'
+		)
+		def _upd_ctx_lbl(v):
+			self.ctx_val_lbl.setText(f"{int(v) * 1000:,} tokens")
+		self.ctx_slider.valueChanged.connect(_upd_ctx_lbl)
+		_upd_ctx_lbl(self.ctx_slider.value())
+		ctx_hint = QtWidgets.QLabel("4k (Low VRAM) · 16k · 32k · 60k (Default) · 128k (High VRAM)", card); ctx_hint.setGeometry(16, 250, W - 32, 16)
+		ctx_hint.setStyleSheet('background: transparent; border: none; color: rgb(155, 162, 178); font: 600 7.5pt "Segoe UI";')
+		self.swa_chk = QtWidgets.QCheckBox("Full SWA KV Cache (swa_full) — higher VRAM, always keeps SWA rollbacks", card)
+		self.swa_chk.setGeometry(16, 276, W - 32, 24); self.swa_chk.setChecked(self.swa_full); self.swa_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+		self.swa_chk.setStyleSheet(
+			'QCheckBox { background: transparent; border: none; color: rgb(225, 228, 236); font: 600 8pt "Segoe UI"; spacing: 8px; }'
+			'QCheckBox::indicator { width: 15px; height: 15px; border-radius: 4px; border: 1px solid rgba(255, 115, 35, 140); background: rgba(20, 23, 31, 235); }'
+			'QCheckBox::indicator:checked { background: rgb(235, 110, 28); border-color: rgb(255, 195, 95); }'
+		)
+		def _browse(cmb, title):
+			cur = cmb.currentText().strip()
+			start_dir = os.path.dirname(cur) if (cur and os.path.exists(os.path.dirname(cur))) else ("./Data/LLM" if os.path.isdir("./Data/LLM") else ".")
+			fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, title, start_dir, "GGUF Models (*.gguf);;All Files (*)")
+			if fn:
+				try:
+					abs_fn, abs_cwd = os.path.abspath(fn), os.path.abspath(".")
+					if os.path.commonpath([abs_fn, abs_cwd]) == abs_cwd:
+						fn = "./" + os.path.relpath(abs_fn, abs_cwd).replace("\\", "/")
+					else:
+						fn = abs_fn.replace("\\", "/")
+				except Exception:
+					fn = fn.replace("\\", "/")
+				cmb.setCurrentText(fn)
+		b1.clicked.connect(lambda: _browse(self.llm_cmb, "Select LLM GGUF Model"))
+		b2.clicked.connect(lambda: _browse(self.mm_cmb, "Select MMPROJ GGUF Model"))
+		rst_btn = QtWidgets.QPushButton("RESET DEFAULTS", card); rst_btn.setGeometry(16, H - 48, 130, 32); rst_btn.setCursor(Qt.CursorShape.PointingHandCursor); rst_btn.setStyleSheet(br_css)
+		def _reset():
+			self.llm_cmb.setCurrentText(_DEFAULT_LLM_MODEL_PATH); self.mm_cmb.setCurrentText(_DEFAULT_LLM_MMPROJ_PATH); self.ctx_slider.setValue(_DEFAULT_LLM_N_CTX // 1000); self.swa_chk.setChecked(_DEFAULT_LLM_SWA_FULL)
+		rst_btn.clicked.connect(_reset)
+		can_btn = QtWidgets.QPushButton("CANCEL", card); can_btn.setGeometry(W - 224, H - 48, 96, 32); can_btn.setCursor(Qt.CursorShape.PointingHandCursor); can_btn.clicked.connect(self.reject); can_btn.setStyleSheet(br_css)
+		sav_btn = QtWidgets.QPushButton("APPLY", card); sav_btn.setGeometry(W - 120, H - 48, 104, 32); sav_btn.setCursor(Qt.CursorShape.PointingHandCursor); sav_btn.clicked.connect(self._on_save)
+		sav_btn.setStyleSheet('QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgb(225, 78, 24), stop:1 rgb(245, 138, 32)); color: rgb(14, 10, 8); border: 1px solid rgb(255, 195, 95); border-radius: 7px; font: 700 9pt "Segoe UI"; }\nQPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgb(245, 96, 36), stop:1 rgb(255, 158, 52)); }')
+		hdr.mousePressEvent, hdr.mouseMoveEvent, hdr.mouseReleaseEvent = self._start_drag, self._do_drag, self._stop_drag
+		if parent is not None:
+			pg = parent.frameGeometry(); self.move(pg.center().x() - W // 2, pg.center().y() - H // 2)
+	def _on_save(self):
+		self.model_path = self.llm_cmb.currentText().strip() or _DEFAULT_LLM_MODEL_PATH
+		self.mmproj_path = self.mm_cmb.currentText().strip() or _DEFAULT_LLM_MMPROJ_PATH
+		self.n_ctx = int(self.ctx_slider.value()) * 1000
+		self.swa_full = bool(self.swa_chk.isChecked())
+		self.accept()
+	def _start_drag(self, e):
+		if e.button() == Qt.MouseButton.LeftButton: self._drag_offset = e.globalPosition().toPoint() - self.pos()
+	def _do_drag(self, e):
+		if self._drag_offset is not None: self.move(e.globalPosition().toPoint() - self._drag_offset)
+	def _stop_drag(self, _e): self._drag_offset = None; _clamp_win_to_screen(self)
 
 class _StartupLauncherDialog(QtWidgets.QDialog):
 	def __init__(self, gpus):
@@ -1860,19 +2071,25 @@ class _StartupLauncherDialog(QtWidgets.QDialog):
 		self.gui_choice = "modern"
 		best_pos = _best_gpu_index(gpus) if gpus else 0
 		best_gid = int(gpus[best_pos]["index"]) if gpus else 0
+		self.gpu_order = _default_gpu_order(gpus) if gpus else [0]
 		self.gpu_choice = ("single", best_gid) if gpus else ("cpu", 0)
 		self.mmproj_choice = best_gid if gpus else "cpu"
+		self.llm_model_path = LLM_MODEL_PATH
+		self.llm_mmproj_path = LLM_MMPROJ_PATH
+		self.llm_n_ctx = LLM_N_CTX
+		self.llm_swa_full = LLM_SWA_FULL
 		self._drag_offset = None
 		self.setWindowTitle("Somalyvia — Launcher Configuration")
 		self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
 		self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 		if os.path.exists("Data/IMG/I1.png"): self.setWindowIcon(QIcon("Data/IMG/I1.png"))
-		W = 484
+		W = 500
 		is_multi_gpu = len(gpus) > 1
-		n_gpu_opts = (len(gpus) + 2) if is_multi_gpu else 1
-		gpu_opt_h = 42 if is_multi_gpu else 38
-		mmproj_h = (22 + 34 + 12) if is_multi_gpu else 0
-		H = 34 + 36 + 22 + (2 * 54 + 6) + 16 + 22 + (n_gpu_opts * gpu_opt_h + max(0, n_gpu_opts - 1) * 6) + mmproj_h + 18 + 38 + 16
+		n_gpu_opts = (len(gpus) + 3) if is_multi_gpu else 1
+		gpu_opt_h = (32 if len(gpus) >= 4 else (36 if len(gpus) >= 3 else 40)) if is_multi_gpu else 38
+		main_gpu_h = (18 + 32 + 10) if is_multi_gpu else 0
+		mmproj_h = (18 + 32 + 10) if is_multi_gpu else 0
+		H = 34 + 36 + 20 + (2 * 52 + 6) + 12 + 20 + (n_gpu_opts * gpu_opt_h + max(0, n_gpu_opts - 1) * 5) + 10 + main_gpu_h + mmproj_h + 12 + 48
 		self.setFixedSize(W, H)
 		card = QtWidgets.QFrame(self); card.setGeometry(0, 0, W, H)
 		card.setStyleSheet('QFrame { background-color: rgba(13, 14, 19, 246); border: 1px solid rgba(255, 115, 35, 165); border-radius: 12px; }')
@@ -1883,30 +2100,39 @@ class _StartupLauncherDialog(QtWidgets.QDialog):
 		xb = QtWidgets.QPushButton("✕", hdr); xb.setGeometry(W - 34, 4, 26, 26); xb.setCursor(Qt.CursorShape.PointingHandCursor); xb.clicked.connect(self.reject)
 		xb.setStyleSheet('QPushButton { background-color: rgba(165, 35, 25, 180); color: rgb(255, 210, 190); border: 1px solid rgba(255, 100, 70, 130); border-radius: 5px; font: 700 9pt "Segoe UI"; }\nQPushButton:hover { background-color: rgb(225, 48, 36); color: white; }')
 		sub = QtWidgets.QLabel("Select your preferred GUI layout and GPU acceleration before loading Somalyvia:", card)
-		sub.setGeometry(16, 42, W - 32, 32); sub.setWordWrap(True)
+		sub.setGeometry(16, 40, W - 56, 32); sub.setWordWrap(True)
 		sub.setStyleSheet('background: transparent; border: none; color: rgb(215, 220, 232); font: 600 9pt "Segoe UI";')
-		gui_lbl = QtWidgets.QLabel("1. INTERFACE STYLE (GUI)", card); gui_lbl.setGeometry(16, 78, W - 32, 18)
+		self.paths_btn = QtWidgets.QPushButton("⚙", card)
+		self.paths_btn.setGeometry(W - 34, 40, 26, 26)
+		self.paths_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+		self.paths_btn.setStyleSheet('QPushButton { background-color: rgba(24, 27, 38, 230); color: rgb(255, 175, 75); border: 1px solid rgba(255, 115, 35, 125); border-radius: 6px; font: 700 11pt "Segoe UI Symbol"; padding: 0px; }\nQPushButton:hover { background-color: rgba(88, 38, 18, 240); border-color: rgb(255, 175, 55); color: white; }')
+		self._refresh_paths_tooltip()
+		self.paths_btn.clicked.connect(self._open_model_paths_dialog)
+		gui_lbl = QtWidgets.QLabel("1. INTERFACE STYLE (GUI)", card); gui_lbl.setGeometry(16, 76, W - 32, 18)
 		gui_lbl.setStyleSheet('background: transparent; border: none; color: rgb(255, 150, 55); font: 700 8pt "Consolas";')
-		card_css = ('QPushButton {{ background-color: rgba(20, 23, 31, 230); color: rgb(235, 238, 245); border: 1px solid rgba(255, 115, 35, 85); border-radius: 8px; text-align: left; padding: 6px 12px; font: 600 9pt "Segoe UI"; }}\n'
+		card_css = ('QPushButton {{ background-color: rgba(20, 23, 31, 230); color: rgb(235, 238, 245); border: 1px solid rgba(255, 115, 35, 85); border-radius: 8px; text-align: left; padding: 4px 12px; font: 600 8.5pt "Segoe UI"; }}\n'
 					'QPushButton:hover {{ background-color: rgba(44, 26, 20, 235); border-color: rgba(255, 155, 50, 185); }}\n'
-					'QPushButton:checked {{ background-color: rgba(105, 38, 16, 238); color: rgb(255, 242, 215); border: 2px solid rgb(255, 168, 45); font: 700 9pt "Segoe UI"; }}')
+					'QPushButton:checked {{ background-color: rgba(105, 38, 16, 238); color: rgb(255, 242, 215); border: 2px solid rgb(255, 168, 45); font: 700 8.5pt "Segoe UI"; }}')
 		self._gui_grp = QtWidgets.QButtonGroup(self); self._gui_grp.setExclusive(True)
 		gui_opts = [
 			("MODERN HUD (OVERHAUL)\nTranslucent glass dock · collapsible drawer · avatar cards · live controls", "modern", True),
 			("CLASSIC GUI (ORIGINAL)\nOriginal layout · vertical icon sliders · red/black theme · 6-button dock", "classic", False),
 		]
-		y = 98
+		y = 96
 		for title, key, checked in gui_opts:
-			btn = QtWidgets.QPushButton(title, card); btn.setGeometry(16, y, W - 32, 54)
+			btn = QtWidgets.QPushButton(title, card); btn.setGeometry(16, y, W - 32, 52)
 			btn.setCheckable(True); btn.setChecked(checked); btn.setCursor(Qt.CursorShape.PointingHandCursor)
 			btn.setStyleSheet(card_css); btn.clicked.connect(functools.partial(self._pick_gui, key))
 			btn.mouseDoubleClickEvent = functools.partial(self._dbl_pick_gui, key)
-			self._gui_grp.addButton(btn); y += 54 + 6
-		y += 10
+			self._gui_grp.addButton(btn); y += 52 + 6
+		y += 8
 		gpu_title = f"2. GPU ACCELERATION ({len(gpus)} GPUS DETECTED)" if is_multi_gpu else "2. GPU ACCELERATION"
 		gpu_lbl = QtWidgets.QLabel(gpu_title, card); gpu_lbl.setGeometry(16, y, W - 32, 18)
 		gpu_lbl.setStyleSheet('background: transparent; border: none; color: rgb(255, 150, 55); font: 700 8pt "Consolas";')
 		y += 20
+		self._fill_btn = None
+		self._order_btns = {}
+		self._order_lbl = None
 		if is_multi_gpu:
 			self._gpu_grp = QtWidgets.QButtonGroup(self); self._gpu_grp.setExclusive(True)
 			tot_mb = sum(max(0, int(g.get("vram_mb") or 0)) for g in gpus)
@@ -1914,10 +2140,11 @@ class _StartupLauncherDialog(QtWidgets.QDialog):
 			for g in gpus:
 				mb = int(g.get("vram_mb") or 0)
 				vtxt = f"{mb / 1024.0:.1f} GB VRAM" if mb > 0 else "VRAM unknown"
-				tag = "	 [PRIMARY]" if (int(g["index"]) == best_gid and mb > 0) else ""
+				tag = " [iGPU]" if g.get("igpu") else (" [PRIMARY]" if (int(g["index"]) == best_gid and mb > 0) else "")
 				gpu_opts.append((f"GPU {g['index']} — {g['name']}{tag}\n100% single-GPU offload · {vtxt}", ("single", int(g["index"])), int(g["index"]) == best_gid))
 			both_lbl = "BOTH GPUs" if len(gpus) == 2 else f"ALL {len(gpus)} GPUs"
 			tot_txt = f"{tot_mb / 1024.0:.1f} GB combined VRAM" if tot_mb > 0 else "proportional split"
+			gpu_opts.append((f"USE {both_lbl} — FILL MAIN GPU FIRST\nPacks #1 GPU to safe capacity, spills remainder in order", ("split_fill", None), False))
 			gpu_opts.append((f"USE {both_lbl} — AUTO-SPLIT BY VRAM\nBalances layers & KV cache · {tot_txt}", ("split_vram", None), False))
 			eq_txt = "50 / 50 layer split" if len(gpus) == 2 else f"equal 1/{len(gpus)} layer split"
 			gpu_opts.append((f"USE {both_lbl} — EQUAL SPLIT\nDistributes layers evenly ({eq_txt})", ("split_equal", None), False))
@@ -1926,24 +2153,47 @@ class _StartupLauncherDialog(QtWidgets.QDialog):
 				btn.setCheckable(True); btn.setChecked(checked); btn.setCursor(Qt.CursorShape.PointingHandCursor)
 				btn.setStyleSheet(card_css); btn.clicked.connect(functools.partial(self._pick_gpu, payload))
 				btn.mouseDoubleClickEvent = functools.partial(self._dbl_pick_gpu, payload)
-				self._gpu_grp.addButton(btn); y += gpu_opt_h + 6
-			y += 6
+				if payload[0] == "split_fill": self._fill_btn = btn
+				self._gpu_grp.addButton(btn); y += gpu_opt_h + 5
+			y += 5
+			self._order_lbl = QtWidgets.QLabel("", card); self._order_lbl.setGeometry(16, y, W - 32, 18)
+			self._order_lbl.setStyleSheet('background: transparent; border: none; color: rgb(255, 150, 55); font: 700 8pt "Consolas";')
+			y += 18
+			chip_css = ('QPushButton { background-color: rgba(20, 23, 31, 230); color: rgb(225, 228, 236); border: 1px solid rgba(255, 115, 35, 85); border-radius: 7px; padding: 3px 6px; font: 600 8pt "Segoe UI"; }\n'
+						'QPushButton:hover { background-color: rgba(44, 26, 20, 235); border-color: rgba(255, 155, 50, 185); }\n'
+						'QPushButton:checked { background-color: rgba(105, 38, 16, 238); color: rgb(255, 242, 215); border: 2px solid rgb(255, 168, 45); font: 700 8pt "Segoe UI"; }')
+			swap_w = 50 if len(gpus) >= 3 else 0
+			usable_w = W - 32 - (swap_w + 6 if swap_w else 0)
+			ord_w = max(60, (usable_w - max(0, len(gpus) - 1) * 6) // len(gpus))
+			for gi, g in enumerate(gpus):
+				gid = int(g["index"])
+				ob = QtWidgets.QPushButton("", card)
+				ob.setGeometry(16 + gi * (ord_w + 6), y, ord_w, 30)
+				ob.setCheckable(True); ob.setCursor(Qt.CursorShape.PointingHandCursor)
+				ob.setToolTip(f"GPU {gid} — {g['name']}\nClick to set as #1 Main GPU (fill first)")
+				ob.setStyleSheet(chip_css); ob.clicked.connect(functools.partial(self._promote_gpu, gid))
+				self._order_btns[gid] = ob
+			if len(gpus) >= 3:
+				sw = QtWidgets.QPushButton("2↔3", card)
+				sw.setGeometry(W - 16 - swap_w, y, swap_w, 30)
+				sw.setCursor(Qt.CursorShape.PointingHandCursor)
+				sw.setToolTip("Swap 2nd and 3rd GPU fill priority")
+				sw.setStyleSheet(chip_css); sw.clicked.connect(self._swap_secondary_gpus)
+			self._refresh_order_ui()
+			y += 38
 			mm_lbl = QtWidgets.QLabel("3. MMPROJ DEVICE (VISION / AUDIO PROJECTOR)", card); mm_lbl.setGeometry(16, y, W - 32, 18)
 			mm_lbl.setStyleSheet('background: transparent; border: none; color: rgb(255, 150, 55); font: 700 8pt "Consolas";')
-			y += 20
+			y += 18
 			mm_opts = [(f"GPU {g['index']} — {g['name']}", int(g["index"])) for g in gpus] + [("CPU (System RAM)", "cpu")]
 			self._mm_grp = QtWidgets.QButtonGroup(self); self._mm_grp.setExclusive(True)
 			mm_btn_w = max(60, (W - 32 - max(0, len(mm_opts) - 1) * 6) // len(mm_opts))
-			mm_btn_css = ('QPushButton { background-color: rgba(20, 23, 31, 230); color: rgb(225, 228, 236); border: 1px solid rgba(255, 115, 35, 85); border-radius: 7px; padding: 4px 6px; font: 600 8pt "Segoe UI"; }\n'
-						  'QPushButton:hover { background-color: rgba(44, 26, 20, 235); border-color: rgba(255, 155, 50, 185); }\n'
-						  'QPushButton:checked { background-color: rgba(105, 38, 16, 238); color: rgb(255, 242, 215); border: 2px solid rgb(255, 168, 45); font: 700 8pt "Segoe UI"; }')
 			for mi, (mlbl, mval) in enumerate(mm_opts):
 				short_lbl = f"GPU {mval}" if isinstance(mval, int) else "CPU"
 				mb_btn = QtWidgets.QPushButton(short_lbl, card)
 				mb_btn.setToolTip(mlbl)
-				mb_btn.setGeometry(16 + mi * (mm_btn_w + 6), y, mm_btn_w, 32)
+				mb_btn.setGeometry(16 + mi * (mm_btn_w + 6), y, mm_btn_w, 30)
 				mb_btn.setCheckable(True); mb_btn.setChecked(mval == self.mmproj_choice); mb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-				mb_btn.setStyleSheet(mm_btn_css); mb_btn.clicked.connect(functools.partial(self._pick_mmproj, mval))
+				mb_btn.setStyleSheet(chip_css); mb_btn.clicked.connect(functools.partial(self._pick_mmproj, mval))
 				self._mm_grp.addButton(mb_btn)
 			y += 38
 		elif gpus:
@@ -1965,10 +2215,49 @@ class _StartupLauncherDialog(QtWidgets.QDialog):
 		hdr.mousePressEvent, hdr.mouseMoveEvent, hdr.mouseReleaseEvent = self._start_drag, self._do_drag, self._stop_drag
 		if (scr := QGuiApplication.primaryScreen()) is not None:
 			ag = scr.availableGeometry(); self.move(ag.center().x() - W // 2, ag.center().y() - H // 2)
+			_clamp_win_to_screen(self)
+	def _refresh_order_ui(self):
+		if not self._order_btns: return
+		ranks = {gid: i + 1 for i, gid in enumerate(self.gpu_order)}
+		for g in self.gpus:
+			gid = int(g["index"]); mb = int(g.get("vram_mb") or 0); rk = ranks.get(gid, gid + 1)
+			vtxt = f" ({mb / 1024.0:.0f}G)" if mb > 0 else ""
+			ob = self._order_btns.get(gid)
+			if ob is not None:
+				ob.setText(f"#{rk} {'MAIN ' if rk == 1 else ''}GPU {gid}{vtxt}")
+				ob.setChecked(rk == 1)
+		ord_str = " → ".join(f"GPU {gid}" for gid in self.gpu_order)
+		if self._order_lbl is not None:
+			self._order_lbl.setText(f"MAIN GPU & FILL ORDER (CLICK TO SET #1):  {ord_str}")
+		if self._fill_btn is not None:
+			both_lbl = "BOTH GPUs" if len(self.gpus) == 2 else f"ALL {len(self.gpus)} GPUs"
+			self._fill_btn.setText(f"USE {both_lbl} — FILL IN ORDER ({ord_str})\nPacks #1 GPU to safe VRAM first, spills remainder down the list")
+	def _promote_gpu(self, gid, *_):
+		gid = int(gid)
+		self.gpu_order = [gid] + [x for x in self.gpu_order if x != gid]
+		self._refresh_order_ui()
+	def _swap_secondary_gpus(self, *_):
+		if len(self.gpu_order) >= 3:
+			self.gpu_order[1], self.gpu_order[2] = self.gpu_order[2], self.gpu_order[1]
+			self._refresh_order_ui()
+	def _refresh_paths_tooltip(self):
+		self.paths_btn.setToolTip(f"Model Settings\nLLM: {self.llm_model_path}\nMMPROJ: {self.llm_mmproj_path}\nCTX: {self.llm_n_ctx:,} | SWA Full: {'ON' if self.llm_swa_full else 'OFF'}")
+	def _open_model_paths_dialog(self):
+		d = _LauncherModelPathsDialog(self, self.llm_model_path, self.llm_mmproj_path, self.llm_n_ctx, self.llm_swa_full)
+		if d.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+			self.llm_model_path = d.model_path
+			self.llm_mmproj_path = d.mmproj_path
+			self.llm_n_ctx = d.n_ctx
+			self.llm_swa_full = d.swa_full
+			self._refresh_paths_tooltip()
+			self._refresh_order_ui()
 	def _pick_gui(self, key, *_): self.gui_choice = key
 	def _dbl_pick_gui(self, key, _event): self.gui_choice = key; self.accept()
-	def _pick_gpu(self, payload, *_): self.gpu_choice = payload
-	def _dbl_pick_gpu(self, payload, _event): self.gpu_choice = payload; self.accept()
+	def _pick_gpu(self, payload, *_):
+		self.gpu_choice = payload
+		if payload and payload[0] == "single" and payload[1] is not None:
+			self._promote_gpu(int(payload[1]))
+	def _dbl_pick_gpu(self, payload, _event): self._pick_gpu(payload); self.accept()
 	def _pick_mmproj(self, mval, *_): self.mmproj_choice = mval
 	def _start_drag(self, e):
 		if e.button() == Qt.MouseButton.LeftButton: self._drag_offset = e.globalPosition().toPoint() - self.pos()
@@ -1977,6 +2266,7 @@ class _StartupLauncherDialog(QtWidgets.QDialog):
 	def _stop_drag(self, _e): self._drag_offset = None; _clamp_win_to_screen(self)
 
 def _startup_launcher_dialog():
+	global LLM_MODEL_PATH, LLM_MMPROJ_PATH, LLM_N_CTX, LLM_SWA_FULL, SYSTEM_PROMPT
 	gpus = _detect_llm_gpus()
 	# Re-index sequentially 0..N-1 so disabled GPUs don't leave a stale index=1
 	for new_i, g in enumerate(gpus):
@@ -1985,25 +2275,44 @@ def _startup_launcher_dialog():
 	if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
 		if _crash_log: _try(_crash_log.flush)
 		sys.exit(0)
+	LLM_MODEL_PATH = dlg.llm_model_path
+	LLM_MMPROJ_PATH = dlg.llm_mmproj_path
+	LLM_N_CTX = dlg.llm_n_ctx
+	LLM_SWA_FULL = dlg.llm_swa_full
+	SYSTEM_PROMPT = build_system_prompt(1, TTS_SPEAKER_ID)
+	print(f"LLM CTX: {LLM_N_CTX:,} | SWA_FULL: {LLM_SWA_FULL}")
 	sig_params = inspect.signature(Llama.__init__).parameters
 	kw = {}
 	if gpus and len(gpus) > 1:
 		mode, idx = dlg.gpu_choice
-		best_pos = _best_gpu_index(gpus)
-		best_gid = int(gpus[best_pos]["index"])
+		order = [gid for gid in (dlg.gpu_order or []) if 0 <= int(gid) < len(gpus)]
+		for g in gpus:
+			if int(g["index"]) not in order: order.append(int(g["index"]))
+		main_gid = order[0] if order else 0
 		if mode == "single" and idx is not None:
 			if "main_gpu" in sig_params: kw["main_gpu"] = int(idx)
 			if "split_mode" in sig_params: kw["split_mode"] = getattr(llama_cpp, "LLAMA_SPLIT_MODE_NONE", 0)
 			gname = next((g["name"] for g in gpus if g["index"] == idx), f"GPU {idx}")
 			print(f"LLM GPU OFFLOAD: Single GPU {idx} ({gname})")
+		elif mode == "split_fill":
+			sm_kind, fill_main, ratios = _compute_fill_split(gpus, order, LLM_MODEL_PATH, LLM_MMPROJ_PATH, LLM_N_CTX, LLM_SWA_FULL, dlg.mmproj_choice)
+			if sm_kind == "single" or ratios is None:
+				if "main_gpu" in sig_params: kw["main_gpu"] = int(fill_main)
+				if "split_mode" in sig_params: kw["split_mode"] = getattr(llama_cpp, "LLAMA_SPLIT_MODE_NONE", 0)
+				print(f"LLM GPU OFFLOAD: Fill-First fit on Single GPU {fill_main} -> {kw}")
+			else:
+				if "split_mode" in sig_params: kw["split_mode"] = getattr(llama_cpp, "LLAMA_SPLIT_MODE_LAYER", 1)
+				if "main_gpu" in sig_params: kw["main_gpu"] = int(fill_main)
+				if "tensor_split" in sig_params: kw["tensor_split"] = ratios
+				print(f"LLM GPU OFFLOAD: Fill-First order {order} -> {kw}")
 		else:
 			if "split_mode" in sig_params: kw["split_mode"] = getattr(llama_cpp, "LLAMA_SPLIT_MODE_LAYER", 1)
-			if "main_gpu" in sig_params: kw["main_gpu"] = best_gid
+			if "main_gpu" in sig_params: kw["main_gpu"] = int(main_gid)
 			if "tensor_split" in sig_params:
 				weights = [max(1.0, float(g.get("vram_mb") or 1024)) for g in gpus] if mode == "split_vram" else [1.0 for _ in gpus]
 				w_sum = sum(weights) or 1.0
 				kw["tensor_split"] = [round(w / w_sum, 4) for w in weights]
-			print(f"LLM GPU OFFLOAD: Multi-GPU ({mode}) -> {kw}")
+			print(f"LLM GPU OFFLOAD: Multi-GPU ({mode}, main={main_gid}) -> {kw}")
 		print(f"MMPROJ OFFLOAD: {'CPU' if dlg.mmproj_choice == 'cpu' else f'GPU {dlg.mmproj_choice}'}")
 	elif len(gpus) == 1:
 		if "main_gpu" in sig_params: kw["main_gpu"] = 0
@@ -2014,13 +2323,28 @@ def _startup_launcher_dialog():
 SELECTED_GUI_STYLE, _llm_gpu_kwargs, SELECTED_MMPROJ_GPU = _startup_launcher_dialog()
 chat_handler = CachedGemma4ChatHandler(clip_model_path=LLM_MMPROJ_PATH, use_gpu=(SELECTED_MMPROJ_GPU != "cpu"), verbose=False, mmproj_gpu=SELECTED_MMPROJ_GPU)
 llm = Llama(model_path=LLM_MODEL_PATH, chat_handler=chat_handler, n_gpu_layers=-1, n_ctx=LLM_N_CTX, n_batch=LLM_BATCH,
-			swa_full=True, flash_attn=True, verbose=False, type_k=1, type_v=1, n_threads=4, n_threads_batch=4, **_llm_gpu_kwargs)
+			swa_full=LLM_SWA_FULL, flash_attn=True, verbose=False, type_k=1, type_v=1, n_threads=4, n_threads_batch=4, **_llm_gpu_kwargs)
 _NO_THINK_BIAS = {}
 for _tok_str in (b"<|channel>", b"<|think|>"):
 	_toks = llm.tokenize(_tok_str, add_bos=False, special=True)
 	if len(_toks) == 1:
 		_NO_THINK_BIAS[_toks[0]] = -100.0
 print("LLM LOADED")
+def _collect_code_consts(code_obj, out=None, seen=None):
+	if out is None: out = []
+	if seen is None: seen = set()
+	if code_obj is None or id(code_obj) in seen: return out
+	seen.add(id(code_obj))
+	try:
+		consts = getattr(code_obj, "co_consts", None)
+	except Exception:
+		return out
+	if not consts:
+		return out
+	for c in consts:
+		if isinstance(c, str): out.append(c)
+		elif hasattr(c, "co_consts"): _collect_code_consts(c, out, seen)
+	return out
 def _detect_audio_mode(handler):
 	cls_srcs, mod_srcs, seen = [], [], set()
 	for cls in type(handler).__mro__:
@@ -2032,6 +2356,24 @@ def _detect_audio_mode(handler):
 			seen.add(id(mod)); ms = _try(inspect.getsource, mod)
 			if ms: mod_srcs.append(ms)
 	cs, ms = "\n".join(cls_srcs), "\n".join(mod_srcs)
+	if not cs and not ms:
+		c_consts, m_consts = [], []
+		for cls in type(handler).__mro__:
+			if cls is object: continue
+			for v in cls.__dict__.values():
+				fn = getattr(v, "__func__", getattr(v, "fget", v))
+				code = getattr(fn, "__code__", None)
+				if code is not None: _collect_code_consts(code, c_consts)
+		for mod_id_cls in type(handler).__mro__:
+			mod = inspect.getmodule(mod_id_cls)
+			if mod is None or not hasattr(mod, "__dict__"): continue
+			for v in list(vars(mod).values()):
+				code = getattr(v, "__code__", None)
+				if code is not None: _collect_code_consts(code, m_consts)
+		if "audio_url" in c_consts: return "audio_url"
+		if "image_url" in c_consts and "input_audio" not in c_consts: return "image_url"
+		if "audio_url" in m_consts: return "audio_url"
+		return "input_audio" if "input_audio" in c_consts else "image_url"
 	if '"audio_url"' in cs or "'audio_url'" in cs: return "audio_url"
 	if ('"image_url"' in cs or "'image_url'" in cs) and '"input_audio"' not in cs and "'input_audio'" not in cs: return "image_url"
 	if '"audio_url"' in ms or "'audio_url'" in ms: return "audio_url"
@@ -2267,6 +2609,8 @@ live_feed_mic_enabled = True
 live_hud_max_side = LIVE_HUD_MAX_SIDE
 _live_mmproj_audio_ok = True
 _live_frame_lock, _live_audio_lock = threading.Lock(), threading.Lock()
+_live_mic_idle = threading.Event()
+_live_mic_idle.set()
 _live_motion_frames = collections.deque(maxlen=LIVE_RAW_BUFFER_MAX)
 _live_audio_chunks = collections.deque(maxlen=max(16, LIVE_AUDIO_MAX_SAMPLES // 512))
 _live_latest_hud = None
@@ -2312,6 +2656,18 @@ def _compute_frame_delta(rgb_arr, prev_tiny):
 _live_capture_proc = None
 _live_capture_gen = 0
 
+def _stop_capture_proc(proc):
+	if proc is None: return
+	if getattr(proc, "stdout", None) is not None: _try(proc.stdout.close)
+	try:
+		proc.wait(timeout=0.3)
+		return
+	except Exception: pass
+	try:
+		proc.terminate()
+		proc.wait(timeout=0.3)
+	except Exception: _try(proc.kill)
+
 def _read_exact(stream, n):
 	buf = bytearray()
 	while len(buf) < n:
@@ -2323,15 +2679,14 @@ def _read_exact(stream, n):
 def _live_capture_worker():
 	global _live_latest_hud, _live_latest_change_ts, _live_capture_proc
 	my_gen = _live_capture_gen
-	script_path = os.path.abspath(sys.argv[0]) if (hasattr(sys, "argv") and sys.argv and os.path.exists(sys.argv[0])) else os.path.abspath(__file__)
 	cf = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
 	proc = None
 	if getattr(sys, "frozen", False):
 		worker_cmd = [sys.executable, "--capture-worker", str(LIVE_CAPTURE_FPS), str(int(live_hud_max_side)), str(LIVE_GRID_CELL_MAX)]
 	else:
-		script_path = os.path.abspath(sys.argv[0]) if (hasattr(sys, "argv") and sys.argv and os.path.exists(sys.argv[0])) else os.path.abspath(__file__)
+		_fallback_file = os.path.abspath(__file__) if "__file__" in globals() else ""
+		script_path = os.path.abspath(sys.argv[0]) if (hasattr(sys, "argv") and sys.argv and os.path.exists(sys.argv[0])) else _fallback_file
 		worker_cmd = [sys.executable, script_path, "--capture-worker", str(LIVE_CAPTURE_FPS), str(int(live_hud_max_side)), str(LIVE_GRID_CELL_MAX)]
-
 	try:
 		proc = subprocess.Popen(
 			worker_cmd,
@@ -2373,10 +2728,8 @@ def _live_capture_worker():
 		except Exception as e:
 			print("Subprocess pipe read error:", e)
 		finally:
-			if proc is not None:
-				try: proc.terminate(); proc.wait(timeout=0.4)
-				except Exception: pass
-				if _live_capture_proc is proc: _live_capture_proc = None
+			_stop_capture_proc(proc)
+			if _live_capture_proc is proc: _live_capture_proc = None
 		return
 
 	# Fallback to in-process capture if subprocess couldn't be used
@@ -2419,22 +2772,30 @@ def _live_audio_worker():
 		with _live_audio_lock:
 			_live_audio_seq += 1
 			_live_audio_chunks.append((_live_audio_seq, time.monotonic(), np.asarray(pcm_i16, dtype=np.int16)))
-	# Try sounddevice InputStream first (clean non-blocking callback, coexists with manual mic)
+	# Try sounddevice InputStream first (pauses cleanly when manual mic is active)
 	try:
 		def _sd_cb(indata, frames, time_info, status):
 			if indata is not None and len(indata) > 0:
 				_push_chunk(indata[:, 0] if indata.ndim > 1 else indata)
-		with sd.InputStream(samplerate=AUDIO_TARGET_SR, channels=1, dtype="int16", blocksize=512, callback=_sd_cb):
-			while live_feed_active and not closing:
-				time.sleep(0.1)
+		while live_feed_active and not closing:
+			if mic_state != 0 or not live_feed_mic_enabled:
+				time.sleep(0.08); continue
+			_live_mic_idle.clear()
+			try:
+				with sd.InputStream(samplerate=AUDIO_TARGET_SR, channels=1, dtype="int16", blocksize=512, callback=_sd_cb):
+					while live_feed_active and not closing and mic_state == 0 and live_feed_mic_enabled:
+						time.sleep(0.05)
+			finally:
+				_live_mic_idle.set()
 		return
 	except Exception:
-		pass
+		_live_mic_idle.set()
 	# Fallback to PvRecorder if sounddevice stream fails
 	while live_feed_active and not closing:
 		if mic_state != 0 or not live_feed_mic_enabled:
 			time.sleep(0.15); continue
 		rec = None
+		_live_mic_idle.clear()
 		try:
 			rec = PvRecorder(frame_length=512, device_index=-1)
 			rec.start()
@@ -2446,6 +2807,7 @@ def _live_audio_worker():
 			time.sleep(0.5)
 		finally:
 			if rec is not None: _try(rec.stop); _try(rec.delete)
+			_live_mic_idle.set()
 
 def _pack_live_contact_sheet(samples_with_ts, now_ts):
 	n = len(samples_with_ts)
@@ -2667,9 +3029,7 @@ def _restart_live_capture():
 	_live_capture_gen += 1
 	proc = _live_capture_proc
 	_live_capture_proc = None
-	if proc is not None:
-		try: proc.terminate(); proc.wait(timeout=0.3)
-		except Exception: pass
+	_stop_capture_proc(proc)
 	with _live_frame_lock: _live_latest_hud = None
 	t_cap = threading.Thread(target=_live_capture_worker, daemon=True)
 	_live_threads.append(t_cap)
@@ -2698,10 +3058,7 @@ def live_feed_toggle(force_state=None):
 		stop_llm_event.set()
 		if _live_capture_proc is not None:
 			proc = _live_capture_proc; _live_capture_proc = None
-			try:
-				proc.terminate()
-				proc.wait(timeout=0.3)
-			except Exception: _try(proc.kill)
+			_stop_capture_proc(proc)
 		with _live_frame_lock:
 			_live_motion_frames.clear(); _live_latest_hud = None
 		with _live_audio_lock:
@@ -2943,8 +3300,7 @@ def shutdown():
 	closing = True; live_feed_active = False
 	if (proc := globals().get("_live_capture_proc")) is not None:
 		_live_capture_proc = None
-		try: proc.terminate(); proc.wait(timeout=0.3)
-		except Exception: _try(proc.kill)
+		_stop_capture_proc(proc)
 	ui_bridge.ati_stop_sig.emit(); stop_llm_event.set(); clear_tts_queues(reset_anim=False)
 	_try(sd.stop)
 	for tn in ("l2d_timer", "ati_timer"):
@@ -3557,9 +3913,9 @@ class CfgWinClassic(QWidget):
 			b.setToolTip(VRM_INFO[idx - 1][0])
 			if idx == 1: b.setChecked(True)
 			b.clicked.connect(functools.partial(self.on_select_vrm, idx)); self.vrm_btns.append(b)
-		# Moved Custom VRM selector to fill the empty space under 3D VRM
-		self.m_lbl = QtWidgets.QLabel("Custom VRM", parent=self); self.m_lbl.setGeometry(QtCore.QRect(10, 482, 191, 16)); self.m_lbl.setStyleSheet('color: rgb(255, 0, 0); font: 75 8pt "MS Shell Dlg 2";')
-		self.m_cmb = _VoiceComboBox(parent=self); self.m_cmb.setGeometry(QtCore.QRect(10, 500, 191, 26)); self.m_cmb.setStyleSheet(_cfg_cmb_css_classic(8)); self.m_cmb.setMaxVisibleItems(10)
+		# Moved Custom VRM selector slightly higher under 3D VRM
+		self.m_lbl = QtWidgets.QLabel("Custom VRM", parent=self); self.m_lbl.setGeometry(QtCore.QRect(10, 478, 191, 16)); self.m_lbl.setStyleSheet('color: rgb(255, 0, 0); font: 75 8pt "MS Shell Dlg 2";')
+		self.m_cmb = _VoiceComboBox(parent=self); self.m_cmb.setGeometry(QtCore.QRect(10, 495, 191, 26)); self.m_cmb.setStyleSheet(_cfg_cmb_css_classic(8)); self.m_cmb.setMaxVisibleItems(10)
 		for vp in VRM_PATHS[1:]: self.m_cmb.addItem(os.path.splitext(os.path.basename(vp))[0], vp)
 		if self.m_cmb.count() == 0: self.m_cmb.addItem("None found", None)
 		self.m_cmb.setCurrentIndex(0)
@@ -3589,12 +3945,6 @@ class CfgWinClassic(QWidget):
 		self.live_btn = QtWidgets.QPushButton("LIVE: OFF", parent=self); self.live_btn.setGeometry(QtCore.QRect(212, 435, 144, 23)); self.live_btn.setCheckable(True); self.live_btn.setToolTip(f"Record Live Screen + Mic Feed ({LIVE_CAPTURE_FPS} FPS)"); self.live_btn.setStyleSheet(_cfg_btn_css_classic(8, checkable=True)); self.live_btn.clicked.connect(self.on_toggle_live)
 		self.hud_btn = QtWidgets.QPushButton("HUD: BAL (768px)", parent=self); self.hud_btn.setGeometry(QtCore.QRect(212, 461, 144, 23)); self.hud_btn.setCheckable(True); self.hud_btn.setChecked(False); self.hud_btn.setToolTip("Toggle Live Feed HUD resolution (768px / 1024px)"); self.hud_btn.setStyleSheet(_cfg_btn_css_classic(8, checkable=True)); self.hud_btn.clicked.connect(self.on_toggle_hud_res)
 		self.live_mic_btn = QtWidgets.QPushButton("LIVE MIC: ON", parent=self); self.live_mic_btn.setGeometry(QtCore.QRect(212, 487, 144, 23)); self.live_mic_btn.setCheckable(True); self.live_mic_btn.setChecked(True); self.live_mic_btn.setToolTip("Include microphone audio in Live Feed"); self.live_mic_btn.setStyleSheet(_cfg_btn_css_classic(8, checkable=True)); self.live_mic_btn.clicked.connect(self.on_toggle_live_mic)
-		self.m_lbl = QtWidgets.QLabel("Custom", parent=self); self.m_lbl.setGeometry(QtCore.QRect(212, 537, 144, 16)); self.m_lbl.setStyleSheet('color: rgb(255, 0, 0); font: 75 8pt "MS Shell Dlg 2";')
-		self.m_cmb = _VoiceComboBox(parent=self); self.m_cmb.setGeometry(QtCore.QRect(212, 555, 144, 26)); self.m_cmb.setStyleSheet(_cfg_cmb_css_classic(8)); self.m_cmb.setMaxVisibleItems(10)
-		for vp in VRM_PATHS[1:]: self.m_cmb.addItem(os.path.splitext(os.path.basename(vp))[0], vp)
-		if self.m_cmb.count() == 0: self.m_cmb.addItem("None found", None)
-		self.m_cmb.setCurrentIndex(0)
-		self.m_cmb.activated.connect(self._on_custom_vrm_activated)
 		self.setWindowTitle("Settings"); self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
 		self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 		self._drag_offset = None
@@ -3669,6 +4019,7 @@ def stt_toggle(reset=False):
 	elif mic_state == 1: mic_state = 2; ui_bridge.mic_sig.emit("🔴", False)
 def stt_record():
 	recorded = []; play_sfx_safe(SFX_MIC_ON)
+	_live_mic_idle.wait(timeout=0.5)
 	recorder = PvRecorder(frame_length=512, device_index=-1)
 	quiet_frames = quiet_ticks = speech_state = 0
 	try:
