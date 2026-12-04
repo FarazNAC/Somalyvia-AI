@@ -12,6 +12,7 @@ A local AI desktop companion powered by embedded `.gguf` language models, featur
 * **OS:** Windows 10 or Windows 11 (64-bit)
 * **Storage:** ~6 GB free disk space (for installer files and installed application)
 * **RAM:** 8 GB minimum (16 GB+ recommended depending on model size)
+* **VRAM:**  4 GB minimum (8GB+ recommended)
 * **Permissions:** Administrator privileges required once during installation
 
 ---
