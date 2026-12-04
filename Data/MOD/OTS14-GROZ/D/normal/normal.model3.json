@@ -1,0 +1,60 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "normal.moc3",
+    "Textures": [
+      "textures/texture_00.png"
+    ],
+    "Physics": null,
+		"Expressions": [
+	{
+		"Name": "A",
+		"File": "../../../exp/A/A.exp3.json"
+	},
+	{
+		"Name": "A0",
+		"File": "../../../exp/A/A0.exp3.json"
+	},
+		{
+		"Name": "A1",
+		"File": "../../../exp/A/A1.exp3.json"
+	},
+		{
+		"Name": "A2",
+		"File": "../../../exp/A/A2.exp3.json"
+	},
+		{
+		"Name": "A3",
+		"File": "../../../exp/A/A3.exp3.json"
+	},
+	{
+		"Name": "A4",
+		"File": "../../../exp/A/A4.exp3.json"
+	}
+	],
+    "Motions": {
+      "": [
+        {
+          "File": "motions/daiji_idle_01.motion3.json"
+        }
+      ]
+    }
+  },
+  "Groups": [
+    {
+      "Target": "Parameter",
+      "Name": "EyeBlink",
+      "Ids": [
+        "ParamEyeROpen",
+        "ParamEyeLOpen"
+      ]
+    },
+    {
+      "Target": "Parameter",
+      "Name": "LipSync",
+      "Ids": [
+        "ParamMouthOpenY"
+      ]
+    }
+  ]
+}

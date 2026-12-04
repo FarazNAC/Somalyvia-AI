@@ -1,0 +1,26 @@
+{
+  "FileReferences": {
+    "Moc": "senko_normal.moc3",
+    "Motions": {
+      "": [
+        {
+          "File": "motions/Anim_1.motion3.json"
+        },
+        {
+          "File": "motions/Idle.motion3.json"
+        },
+        {
+          "File": "motions/Singing.motion3.json"
+        },
+        {
+          "File": "motions/Sleeping.motion3.json"
+        }
+      ]
+    },
+    "Physics": "senko.physics3.json",
+    "Textures": [
+      "senko_normal.4096/texture_00.png"
+    ]
+  },
+  "Version": 3
+}

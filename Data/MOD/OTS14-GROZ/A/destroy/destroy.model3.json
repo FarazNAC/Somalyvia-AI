@@ -1,0 +1,96 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "destroy.moc3",
+    "Textures": [
+      "textures/texture_00.png"
+    ],
+    "Physics": "destroy.physics3.json",
+		"Expressions": [
+	{
+		"Name": "A",
+		"File": "../../../exp/A/A.exp3.json"
+	},
+	{
+		"Name": "A0",
+		"File": "../../../exp/A/A0.exp3.json"
+	},
+		{
+		"Name": "A1",
+		"File": "../../../exp/A/A1.exp3.json"
+	},
+		{
+		"Name": "A2",
+		"File": "../../../exp/A/A2.exp3.json"
+	},
+		{
+		"Name": "A3",
+		"File": "../../../exp/A/A3.exp3.json"
+	},
+	{
+		"Name": "A4",
+		"File": "../../../exp/A/A4.exp3.json"
+	}
+	],
+    "Motions": {
+      "idle": [
+        {
+          "File": "motions/daiji_idle_01.motion3.json"
+        }
+      ],
+	  "F": [
+        {
+          "File": "motions/shake.motion3.json"
+        }
+      ],
+	  "A": [
+        {
+          "File": "motions/broken_2.motion3.json"
+        },
+		{
+          "File": "motions/broken_4.motion3.json"
+        }
+      ],
+	  "L": [
+        {
+          "File": "motions/broken_3.motion3.json"
+        }
+      ],
+	  "M": [
+        {
+          "File": "motions/shake.motion3.json"
+        }
+      ],
+	  "S": [
+        {
+          "File": "motions/login.motion3.json"
+        }
+      ],
+	  "SN": [
+		{
+          "File": "motions/broken_1.motion3.json"
+        },
+        {
+          "File": "motions/broken_5.motion3.json"
+        }
+      ]
+    }
+  },
+  "Groups": [
+    {
+      "Target": "Parameter",
+      "Name": "EyeBlink",
+      "Ids": [
+        "ParamEyeLOpen",
+        "ParamEyeROpen"
+      ]
+    },
+    {
+      "Target": "Parameter",
+      "Name": "LipSync",
+      "Ids": [
+        "ParamMouthOpenY"
+      ]
+    }
+  ]
+}
