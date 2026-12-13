@@ -36,6 +36,8 @@ A local AI desktop companion powered by embedded `.gguf` language models, featur
    * Choose your preferred installation directory (defaults to `C:\Program Files\Somalyvia`).
    * Follow the on-screen wizard prompts and click **Install**.
    * Once finished, leave **Launch Somalyvia** checked and click **Finish** (or launch it anytime from your Desktop or Start Menu).
+4. **Building/Cloning from Source**
+   * Be sure to unzip model.zip.001 Data\AUD\kokoro-multi-lang-v1_0 to unpack the model.onnx file needed
 
 ---
 
